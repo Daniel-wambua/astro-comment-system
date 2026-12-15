@@ -1,0 +1,321 @@
+---
+/* Comments for one post. Drop it under your article:
+     <Comments post={post.id} />
+   `post` is the post's slug: lowercase letters, numbers, dashes and slashes.
+   Comments load in the browser from /api/comments (functions/api/comments.ts), so new comments
+   appear without rebuilding the site. Restyle it with the --c-* variables at the bottom. */
+interface Props {
+  post: string;
+  heading?: string;
+  privacyUrl?: string;   // optional link under the form, e.g. '/privacy/'
+}
+const { post, heading = 'Comments', privacyUrl } = Astro.props;
+---
+<section class="c-root" aria-labelledby="c-title" data-comments data-post={post}>
+  <h2 class="c-title" id="c-title">{heading} <span class="c-count" data-count></span></h2>
+
+  <ol class="c-list" data-list aria-live="polite"></ol>
+  <p class="c-muted" data-empty hidden>No comments yet. Start the conversation.</p>
+  <p class="c-muted" data-error role="status"></p>
+  <button class="c-btn c-btn--ghost" type="button" data-retry hidden>Try loading comments again</button>
+  <noscript><p class="c-muted">Turn on JavaScript to read and write comments.</p></noscript>
+
+  <div data-form-home></div>
+  <form class="c-form" data-form novalidate>
+    <h3 class="c-subtitle" data-form-title>Leave a comment</h3>
+    <p class="c-replying" data-replying hidden>
+      <span data-replying-text></span>
+      <button type="button" class="c-link" data-cancel>Cancel</button>
+    </p>
+    <input type="hidden" name="parent_id" value="" />
+    <div class="c-row">
+      <div class="c-field">
+        <label for="c-name">Name</label>
+        <input id="c-name" name="name" type="text" autocomplete="name" maxlength="60" required />
+      </div>
+      <div class="c-field">
+        <label for="c-email">Email <span class="c-muted">(optional, never shown)</span></label>
+        <input id="c-email" name="email" type="email" autocomplete="email" maxlength="120" />
+      </div>
+    </div>
+    <div class="c-field">
+      <label for="c-body">Comment</label>
+      <textarea id="c-body" name="body" rows="5" minlength="2" maxlength="3000" aria-describedby="c-help" required></textarea>
+      <p class="c-muted c-small" id="c-help">Up to 3,000 characters and three links.</p>
+    </div>
+    <label class="c-check" data-notify hidden>
+      <input type="checkbox" name="notify" />
+      <span>Email me when someone replies. <span class="c-muted">One click to stop anytime.</span></span>
+    </label>
+    <!-- Spam trap: people never see this field, bots fill it in. -->
+    <div class="c-hidden" aria-hidden="true">
+      <label for="c-website">Website</label>
+      <input id="c-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+    </div>
+    <button class="c-btn" type="submit">Post comment</button>
+    <p class="c-status c-small" data-status role="status" aria-live="polite"></p>
+    {privacyUrl && <p class="c-small"><a href={privacyUrl}>How your information is used</a></p>}
+  </form>
+</section>
+
+<script>
+  const root = document.querySelector<HTMLElement>('[data-comments]');
+  if (root) {
+    const $ = <T extends Element = HTMLElement>(s: string) => root.querySelector<T>(s)!;
+    const post = root.dataset.post!;
+    const list = $<HTMLOListElement>('[data-list]');
+    const empty = $('[data-empty]');
+    const error = $('[data-error]');
+    const count = $('[data-count]');
+    const retry = $<HTMLButtonElement>('[data-retry]');
+    const form = $<HTMLFormElement>('[data-form]');
+    const status = $('[data-status]');
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const home = $('[data-form-home]');
+    const title = $('[data-form-title]');
+    const replying = $('[data-replying]');
+    const replyingText = $('[data-replying-text]');
+    const parentInput = form.querySelector<HTMLInputElement>('input[name="parent_id"]')!;
+    const bodyInput = $<HTMLTextAreaElement>('#c-body');
+    const emailInput = $<HTMLInputElement>('#c-email');
+    const notifyBox = form.querySelector<HTMLInputElement>('input[name="notify"]')!;
+    const startedAt = Date.now();
+    let replyName = '';
+    let sending = false;
+
+    const say = (msg: string, kind?: 'success' | 'error') => {
+      status.textContent = msg;
+      if (kind) status.dataset.kind = kind; else delete status.dataset.kind;
+    };
+    const first = (name: string) => name.split(' ')[0];
+
+    /* Replying moves the one form under the thread, so focus lands where the reader is looking. */
+    function startReply(thread: HTMLElement, id: number, name: string) {
+      if (sending) return;
+      parentInput.value = String(id);
+      replyName = name;
+      title.textContent = 'Write a reply';
+      button.textContent = 'Post reply';
+      replyingText.textContent = `Replying to ${name}`;
+      replying.hidden = false;
+      say('');
+      thread.append(form);
+      form.classList.add('is-reply');
+      bodyInput.focus();
+    }
+    function cancelReply(force = false) {
+      if (sending && !force) return;
+      parentInput.value = '';
+      replyName = '';
+      title.textContent = 'Leave a comment';
+      button.textContent = 'Post comment';
+      replying.hidden = true;
+      form.classList.remove('is-reply');
+      home.after(form);
+    }
+    $('[data-cancel]').addEventListener('click', () => { cancelReply(); $<HTMLInputElement>('#c-name').focus(); });
+    notifyBox.addEventListener('change', () => { emailInput.required = notifyBox.checked; });
+
+    const fmt = (iso: string) =>
+      new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+
+    function item(c: any) {
+      const li = document.createElement('li');
+      li.className = 'c-item' + (c.is_author ? ' is-author' : '');
+      li.id = `comment-${c.id}`;
+      const head = document.createElement('p');
+      head.className = 'c-head';
+      const name = document.createElement('strong');
+      name.textContent = c.name;                    // textContent: never renders HTML
+      head.append(name);
+      if (c.is_author) {
+        const badge = document.createElement('span');
+        badge.className = 'c-badge';
+        badge.textContent = 'Author';
+        head.append(badge);
+      }
+      const time = document.createElement('time');
+      time.dateTime = c.created_at;
+      time.textContent = fmt(c.created_at);
+      head.append(time);
+      const body = document.createElement('p');
+      body.className = 'c-body';
+      body.textContent = c.body;
+      const reply = document.createElement('button');
+      reply.type = 'button';
+      reply.className = 'c-link c-reply';
+      reply.textContent = 'Reply';
+      reply.setAttribute('aria-label', `Reply to ${c.name}`);
+      reply.dataset.id = String(c.id);
+      reply.dataset.name = c.name;
+      li.append(head, body, reply);
+      return li;
+    }
+
+    async function load() {
+      retry.hidden = true;
+      error.textContent = 'Loading comments…';
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      try {
+        const res = await fetch(`/api/comments?post=${encodeURIComponent(post)}`, { signal: controller.signal });
+        const out = await res.json().catch(() => null);
+        if (!out) throw new Error('Comments need the Cloudflare server. Run `npm run preview`, not `npm run dev`.');
+        if (!res.ok) throw new Error(out.error || 'Comments couldn’t load right now.');
+        $('[data-notify]').hidden = !out.notify;
+        if (form.parentElement !== root) cancelReply(true);
+        list.replaceChildren();
+        const comments = out.comments as any[];
+        for (const c of comments.filter((c) => !c.parent_id)) {
+          const li = item(c);
+          const replies = comments.filter((r) => r.parent_id === c.id);
+          if (replies.length) {
+            const ol = document.createElement('ol');
+            ol.className = 'c-replies';
+            replies.forEach((r) => ol.append(item(r)));
+            li.append(ol);
+          }
+          li.querySelectorAll<HTMLButtonElement>('.c-reply').forEach((b) =>
+            b.addEventListener('click', () => startReply(li, Number(b.dataset.id), b.dataset.name!)));
+          list.append(li);
+        }
+        count.textContent = comments.length ? `(${comments.length})` : '';
+        empty.hidden = comments.length > 0;
+        error.textContent = '';
+      } catch (err: any) {
+        error.textContent = controller.signal.aborted || err instanceof TypeError
+          ? 'Comments couldn’t load right now. Please try again.'
+          : err.message;
+        retry.hidden = false;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    retry.addEventListener('click', load);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (sending) return;
+      // Native validation, treating whitespace-only answers as empty.
+      form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[required]').forEach((f) => {
+        f.setCustomValidity(f.value.trim() ? '' : 'Please fill in this field.');
+        f.addEventListener('input', () => f.setCustomValidity(''), { once: true });
+      });
+      if (!form.reportValidity()) return;
+      const fd = new FormData(form);
+      const payload = {
+        post,
+        name: String(fd.get('name') ?? '').trim(),
+        email: String(fd.get('email') ?? '').trim(),
+        body: String(fd.get('body') ?? '').trim(),
+        website: String(fd.get('website') ?? ''),
+        parent_id: parentInput.value || null,
+        notify: fd.get('notify') === 'on',
+        elapsed: Date.now() - startedAt,
+      };
+      if (payload.body.length < 2 || (payload.body.match(/https?:\/\//g) ?? []).length > 3) {
+        say('Please write at least two characters and keep it to three links or fewer.', 'error');
+        bodyInput.focus();
+        return;
+      }
+      sending = true;
+      button.disabled = true; button.textContent = 'Sending…'; say('');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const res = await fetch('/api/comments', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload), signal: controller.signal,
+        });
+        const out = await res.json().catch(() => null);
+        if (!out) throw new Error('The comment server didn’t respond. Please try again in a moment.');
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Something went wrong. Please try again.');
+        const wasReply = !!payload.parent_id;
+        form.reset();
+        emailInput.required = false;
+        parentInput.value = payload.parent_id ?? '';
+        say(out.pending
+          ? `Thanks, ${first(payload.name)}. Your comment will appear once it’s approved.`
+          : wasReply ? `Thanks, ${first(payload.name)}. Your reply to ${replyName} is live.`
+          : `Thanks, ${first(payload.name)}. Your comment is live.`, 'success');
+        if (!out.pending) await load();
+      } catch (err: any) {
+        const msg = controller.signal.aborted
+          ? 'This is taking too long, so I couldn’t confirm your comment was received.'
+          : err instanceof TypeError ? 'Couldn’t send your comment. Please check your connection.'
+          : err.message;
+        say(`${msg} Your text is still here.`, 'error');
+      } finally {
+        clearTimeout(timeout);
+        sending = false;
+        button.disabled = false;
+        button.textContent = parentInput.value ? 'Post reply' : 'Post comment';
+      }
+    });
+
+    load();
+  }
+</script>
+
+<style>
+  /* Theme it by setting these on .c-root (or any parent) in your own CSS. */
+  .c-root {
+    --c-text: currentColor;
+    --c-muted: color-mix(in srgb, currentColor 62%, transparent);
+    --c-surface: color-mix(in srgb, currentColor 4%, transparent);
+    --c-border: color-mix(in srgb, currentColor 22%, transparent);
+    --c-accent: #2563eb;
+    --c-accent-text: #fff;
+    --c-success: #15803d;
+    --c-error: #b91c1c;
+    --c-radius: 12px;
+    --c-gap: 1.25rem;
+
+    margin-top: 3rem; padding-top: 2rem; border-top: 1px solid var(--c-border);
+    display: flex; flex-direction: column; gap: var(--c-gap); color: var(--c-text);
+  }
+  .c-title { margin: 0; }
+  .c-subtitle { margin: 0; font-size: 1.15em; }
+  .c-count, .c-muted { color: var(--c-muted); font-weight: 400; }
+  p.c-muted { margin: 0; }
+  .c-small { font-size: 0.875rem; margin: 0; }
+  [hidden] { display: none !important; }
+
+  .c-list, .c-list :global(.c-replies) { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1rem; }
+  .c-list :global(.c-item) { padding: 1.125rem 1.25rem; border-radius: var(--c-radius); background: var(--c-surface); border: 1px solid var(--c-border); }
+  .c-list :global(.c-replies) { margin-top: 1rem; padding-left: 1rem; border-left: 2px solid var(--c-accent); }
+  .c-list :global(.c-head) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin: 0 0 0.5rem; }
+  .c-list :global(.c-head time) { color: var(--c-muted); font-size: 0.8125rem; }
+  .c-list :global(.c-badge) { padding: 1px 0.5rem; border-radius: 999px; background: var(--c-accent); color: var(--c-accent-text); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .c-list :global(.c-body) { margin: 0; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+
+  .c-form { display: flex; flex-direction: column; gap: 1rem; }
+  .c-list :global(.c-form.is-reply) { margin-top: 1rem; padding: 1rem; border-radius: var(--c-radius); border: 1px solid var(--c-border); }
+  .c-replying { display: flex; align-items: center; gap: 0.75rem; margin: 0; color: var(--c-muted); }
+  .c-row { display: grid; gap: 1rem; }
+  .c-field { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+  .c-field label { font-weight: 600; font-size: 0.9375rem; }
+  .c-field input, .c-field textarea {
+    width: 100%; box-sizing: border-box; min-height: 44px; padding: 0.625rem 0.875rem;
+    border: 1px solid var(--c-border); border-radius: calc(var(--c-radius) * 0.66);
+    background: transparent; color: inherit; font: inherit; line-height: 1.5;
+  }
+  .c-field textarea { resize: vertical; }
+  .c-check { display: flex; align-items: flex-start; gap: 0.75rem; cursor: pointer; }
+  .c-check input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--c-accent); }
+  .c-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  .c-btn {
+    align-self: flex-start; min-height: 44px; padding: 0 1.375rem; border-radius: 999px;
+    border: 1px solid var(--c-accent); background: var(--c-accent); color: var(--c-accent-text);
+    font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .c-btn--ghost { background: transparent; color: inherit; border-color: var(--c-border); }
+  .c-btn:disabled { opacity: 0.7; cursor: wait; }
+  .c-link, .c-list :global(.c-link) { background: none; border: 0; padding: 0; min-height: 44px; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+  .c-list :global(.c-reply) { font-size: 0.875rem; text-decoration: none; color: var(--c-accent); }
+  .c-status[data-kind='success'] { color: var(--c-success); }
+  .c-status[data-kind='error'] { color: var(--c-error); }
+
+  @media (min-width: 40em) { .c-row { grid-template-columns: 1fr 1fr; } }
+</style>

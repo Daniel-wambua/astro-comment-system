@@ -1,0 +1,11 @@
+# Used for local testing (`npm run preview`) and, optionally, for deploying with Wrangler.
+# If you deploy from the Cloudflare dashboard instead, add the same D1 binding there
+# (Pages project → Settings → Bindings → D1 database, variable name DB).
+name = "astro-d1-comments"
+pages_build_output_dir = "./dist"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "comments"
+database_id = "replace-with-your-database-id"   # from: npx wrangler d1 create comments

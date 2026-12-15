@@ -1,0 +1,13 @@
+---
+/* A demo post. On a real blog, put <Comments post={post.id} /> in your post template,
+   e.g. src/pages/blog/[...slug].astro. */
+import Layout from '../../layouts/Layout.astro';
+import Comments from '../../components/Comments.astro';
+---
+<Layout title="Hello world">
+  <article>
+    <h1>Hello world</h1>
+    <p>This is a demo post. Leave a comment below, then open <a href="/comments-admin/">/comments-admin/</a> to reply, edit or delete it.</p>
+  </article>
+  <Comments post="hello-world" />
+</Layout>

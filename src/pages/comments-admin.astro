@@ -1,0 +1,188 @@
+---
+/* Private page for approving, editing, deleting and replying to comments.
+   Protected by the ADMIN_TOKEN secret; the page holds no data until the right password is
+   entered. Hidden from search engines (noindex here, and Disallow in public/robots.txt). */
+import Layout from '../layouts/Layout.astro';
+---
+<Layout title="Comments admin" noindex>
+  <div class="admin">
+    <h1>Comments</h1>
+
+    <form class="login" data-login>
+      <label for="token">Admin password</label>
+      <div class="login-row">
+        <input id="token" type="password" autocomplete="current-password" required />
+        <button class="btn" type="submit">Open</button>
+      </div>
+      <p class="hint">Your ADMIN_TOKEN. It’s remembered on this device until you sign out.</p>
+    </form>
+
+    <div class="panel" data-panel hidden>
+      <div class="bar">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab" data-tab="pending" aria-selected="false">Waiting <span data-n="pending"></span></button>
+          <button type="button" class="tab" data-tab="approved" aria-selected="true">Published</button>
+        </div>
+        <button type="button" class="link" data-logout>Sign out</button>
+      </div>
+      <p class="msg" data-msg role="status" aria-live="polite"></p>
+      <ol class="items" data-items></ol>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const $ = <T extends Element>(s: string) => document.querySelector<T>(s)!;
+  const login = $<HTMLFormElement>('[data-login]');
+  const panel = $<HTMLElement>('[data-panel]');
+  const items = $<HTMLOListElement>('[data-items]');
+  const msg = $<HTMLElement>('[data-msg]');
+  const hint = $<HTMLElement>('.hint');
+  const KEY = 'astro-d1-comments-admin';
+  let token = '';
+  let view: 'pending' | 'approved' = 'approved';
+  try { token = localStorage.getItem(KEY) || ''; } catch {}
+
+  async function api(method: string, body?: object) {
+    const res = await fetch(`/api/admin/comments${method === 'GET' ? `?status=${view}` : ''}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const out = await res.json().catch(() => null);
+    if (!out) throw new Error(res.status === 404
+      ? 'The comments API isn’t running here. Use `npm run preview` or your deployed site, not `npm run dev`.'
+      : 'The comments server didn’t respond. Try again in a moment.');
+    if (res.status === 401) { signOut(); throw new Error('Wrong password. Try again.'); }
+    if (!res.ok) throw new Error(out.error || 'Something went wrong.');
+    return out;
+  }
+
+  function el(tag: string, cls: string, text?: string) {
+    const e = document.createElement(tag); e.className = cls; if (text !== undefined) e.textContent = text; return e;
+  }
+
+  let postPath = '/blog/';
+  function render(comments: any[]) {
+    items.replaceChildren();
+    msg.textContent = comments.length ? '' : view === 'pending' ? 'Nothing waiting. All caught up.' : 'No published comments yet.';
+    if (view === 'pending') $<HTMLElement>('[data-n="pending"]').textContent = comments.length ? `(${comments.length})` : '';
+    for (const c of comments) {
+      const li = el('li', 'item' + (c.is_author ? ' mine' : ''));
+      const head = el('p', 'meta');
+      head.append(el('strong', '', c.name));
+      if (c.email) head.append(el('span', '', c.email));
+      head.append(el('span', '', new Date(c.created_at).toLocaleString()));
+      const a = el('a', '', `${postPath}${c.post}/`) as HTMLAnchorElement;
+      a.href = `${postPath}${c.post}/#comment-${c.id}`; a.target = '_blank'; head.append(a);
+      if (c.parent_id) head.append(el('span', 'tag', `reply to ${c.parent_name ?? 'a comment'}`));
+      li.append(head, el('p', 'text', c.body));
+
+      const actions = el('div', 'actions');
+      if (view === 'pending') {
+        const ok = el('button', 'btn', 'Approve') as HTMLButtonElement;
+        ok.type = 'button'; ok.onclick = () => act({ action: 'approve', id: c.id });
+        actions.append(ok);
+      }
+      if (!c.is_author) {
+        const rep = el('button', 'btn ghost', view === 'pending' ? 'Approve and reply' : 'Reply') as HTMLButtonElement;
+        rep.type = 'button';
+        rep.onclick = () => {
+          if (li.querySelector('.reply')) return;
+          const box = el('div', 'reply');
+          const ta = document.createElement('textarea'); ta.rows = 3; ta.placeholder = 'Your reply, posted with the Author badge';
+          ta.setAttribute('aria-label', 'Your reply');
+          const send = el('button', 'btn', 'Post reply') as HTMLButtonElement;
+          send.type = 'button'; send.onclick = () => ta.value.trim() && act({ action: 'reply', id: c.id, body: ta.value });
+          box.append(ta, send); li.append(box); ta.focus();
+        };
+        actions.append(rep);
+      }
+      const edit = el('button', 'link', 'Edit') as HTMLButtonElement;
+      edit.type = 'button';
+      edit.onclick = () => {
+        if (li.querySelector('.editor')) return;
+        const box = el('div', 'reply editor');
+        const ta = document.createElement('textarea'); ta.rows = 6; ta.value = c.body;
+        ta.setAttribute('aria-label', 'Edit comment text');
+        const save = el('button', 'btn', 'Save changes') as HTMLButtonElement;
+        save.type = 'button'; save.onclick = () => ta.value.trim() && act({ action: 'edit', id: c.id, body: ta.value });
+        const cancel = el('button', 'link', 'Cancel') as HTMLButtonElement;
+        cancel.type = 'button'; cancel.onclick = () => box.remove();
+        const row = el('div', 'actions'); row.append(save, cancel);
+        box.append(ta, row); li.append(box); ta.focus();
+      };
+      actions.append(edit);
+      const del = el('button', 'link danger', 'Delete') as HTMLButtonElement;
+      del.type = 'button';
+      del.onclick = () => {
+        if (del.dataset.armed) return act({ action: 'delete', id: c.id });
+        del.dataset.armed = '1'; del.textContent = 'Click again to delete';
+        setTimeout(() => { delete del.dataset.armed; del.textContent = 'Delete'; }, 4000);
+      };
+      actions.append(del);
+      li.append(actions);
+      items.append(li);
+    }
+  }
+
+  async function refresh() {
+    msg.textContent = 'Loading…';
+    try { const out = await api('GET'); postPath = out.postPath || postPath; render(out.comments); } catch (e: any) { msg.textContent = e.message; hint.textContent = e.message; }
+  }
+  async function act(body: object) {
+    try { await api('POST', body); await refresh(); } catch (e: any) { msg.textContent = e.message; }
+  }
+  function signOut() {
+    token = ''; try { localStorage.removeItem(KEY); } catch {}
+    panel.hidden = true; login.hidden = false;
+  }
+  async function open() {
+    login.hidden = true; panel.hidden = false; await refresh();
+  }
+
+  login.addEventListener('submit', (e) => {
+    e.preventDefault();
+    token = $<HTMLInputElement>('#token').value.trim();
+    try { localStorage.setItem(KEY, token); } catch {}
+    open();
+  });
+  $('[data-logout]').addEventListener('click', signOut);
+  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.addEventListener('click', () => {
+    view = b.dataset.tab as any;
+    document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t === b)));
+    refresh();
+  }));
+  if (token) open();
+</script>
+
+<style>
+  .admin { --line: color-mix(in srgb, currentColor 22%, transparent); --soft: color-mix(in srgb, currentColor 5%, transparent); --muted: color-mix(in srgb, currentColor 62%, transparent); --accent: #2563eb;
+    max-width: 48rem; display: flex; flex-direction: column; gap: 1.5rem; }
+  .login { display: flex; flex-direction: column; gap: 0.5rem; }
+  .panel { display: flex; flex-direction: column; gap: 1rem; }
+  .login[hidden], .panel[hidden] { display: none; }
+  .login label { font-weight: 600; }
+  .login-row { display: flex; gap: 0.75rem; }
+  .login input { flex: 1; min-height: 44px; padding: 0 1rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+  .hint, .msg { color: var(--muted); margin: 0; font-size: 0.875rem; }
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+  .tabs { display: flex; gap: 0.5rem; }
+  .tab { min-height: 44px; padding: 0 1.25rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+  .tab[aria-selected='true'] { background: CanvasText; color: Canvas; }
+  .link { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.875rem; min-height: 44px; padding: 0 0.5rem; }
+  .btn, .admin :global(.btn) { min-height: 44px; padding: 0 1.25rem; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1rem; }
+  .items :global(.item) { padding: 1.25rem; border-radius: 12px; border: 1px solid var(--line); display: flex; flex-direction: column; gap: 0.75rem; }
+  .items :global(.item.mine) { background: var(--soft); }
+  .items :global(.meta) { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0; font-size: 0.8125rem; color: var(--muted); }
+  .items :global(.meta strong) { color: CanvasText; font-size: 0.9375rem; }
+  .items :global(.tag) { padding: 0 0.5rem; border-radius: 999px; background: var(--soft); }
+  .items :global(.text) { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  .items :global(.actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+  .items :global(.ghost) { background: transparent; border-color: var(--line); color: inherit; }
+  .items :global(.link) { background: none; border: 0; padding: 0 0.5rem; min-height: 44px; text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.875rem; color: inherit; }
+  .items :global(.danger) { color: #dc2626; }
+  .items :global(.reply) { display: flex; flex-direction: column; gap: 0.75rem; align-items: flex-start; }
+  .items :global(.reply textarea) { width: 100%; box-sizing: border-box; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+</style>

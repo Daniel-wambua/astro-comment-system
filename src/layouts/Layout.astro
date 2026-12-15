@@ -1,0 +1,21 @@
+---
+/* Demo layout. Your own site's layout replaces this; the comments don't depend on it. */
+interface Props { title: string; noindex?: boolean }
+const { title, noindex = false } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {noindex && <meta name="robots" content="noindex" />}
+    <title>{title}</title>
+    <style is:global>
+      :root { color-scheme: light dark; }
+      body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; line-height: 1.6; }
+      main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+      a { color: inherit; }
+    </style>
+  </head>
+  <body><main><slot /></main></body>
+</html>

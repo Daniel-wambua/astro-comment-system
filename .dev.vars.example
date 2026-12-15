@@ -1,0 +1,19 @@
+# Copy to .dev.vars for local testing. In production, set these in
+# Cloudflare → your Pages project → Settings → Variables and Secrets.
+
+# Required for /comments-admin/. At least 16 characters.
+ADMIN_TOKEN=change-me-to-a-long-random-password
+
+# Optional: hold new comments for approval instead of publishing them at once.
+# MODERATE=true
+
+# Optional: the name shown on your replies from the admin page. Default Author
+# AUTHOR_NAME=Your Name
+
+# Optional: where your posts live, used for links in emails. Default /blog/
+# POST_PATH=/blog/
+
+# Optional email (via Resend, https://resend.com). All three off by default.
+# RESEND_API_KEY=re_...
+# MAIL_FROM=Your Name <comments@yourdomain.com>
+# OWNER_EMAIL=you@yourdomain.com      # a heads-up email for every new comment
