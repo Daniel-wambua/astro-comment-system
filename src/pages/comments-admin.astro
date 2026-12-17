@@ -6,22 +6,29 @@ import Layout from '../layouts/Layout.astro';
 ---
 <Layout title="Comments admin" noindex>
   <div class="admin">
-    <h1>Comments</h1>
+    <header class="admin-head">
+      <div>
+        <p class="eyebrow">Admin</p>
+        <h1>Comments</h1>
+      </div>
+    </header>
 
     <form class="login" data-login>
+      <h2>Moderation</h2>
       <label for="token">Admin password</label>
       <div class="login-row">
-        <input id="token" type="password" autocomplete="current-password" required />
+        <input id="token" type="password" autocomplete="current-password" aria-describedby="admin-hint" required />
         <button class="btn" type="submit">Open</button>
       </div>
-      <p class="hint">Your ADMIN_TOKEN. It’s remembered on this device until you sign out.</p>
+      <p class="hint" id="admin-hint">Your ADMIN_TOKEN. It’s remembered in this tab until you close it or sign out.</p>
     </form>
 
     <div class="panel" data-panel hidden>
       <div class="bar">
-        <div class="tabs" role="tablist">
-          <button type="button" class="tab" data-tab="pending" aria-selected="false">Waiting <span data-n="pending"></span></button>
-          <button type="button" class="tab" data-tab="approved" aria-selected="true">Published</button>
+        <div class="tabs" role="group" aria-label="Filter comments by status">
+          <button type="button" class="tab" data-tab="pending" aria-pressed="false">Waiting <span data-n="pending"></span></button>
+          <button type="button" class="tab" data-tab="approved" aria-pressed="true">Published <span data-n="approved"></span></button>
+          <button type="button" class="tab" data-tab="spam" aria-pressed="false">Spam <span data-n="spam"></span></button>
         </div>
         <button type="button" class="link" data-logout>Sign out</button>
       </div>
@@ -32,6 +39,13 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 
 <script>
+  /* Refuse to run inside a frame. The production headers also send
+     X-Frame-Options, but this keeps the page safe on hosts that forget them. */
+  if (window.top !== window.self) {
+    document.body.innerHTML = '<p style="font-family:system-ui,sans-serif;padding:24px">This page cannot be embedded.</p>';
+    throw new Error('framed');
+  }
+
   const $ = <T extends Element>(s: string) => document.querySelector<T>(s)!;
   const login = $<HTMLFormElement>('[data-login]');
   const panel = $<HTMLElement>('[data-panel]');
@@ -39,9 +53,17 @@ import Layout from '../layouts/Layout.astro';
   const msg = $<HTMLElement>('[data-msg]');
   const hint = $<HTMLElement>('.hint');
   const KEY = 'astro-d1-comments-admin';
+  const hintText = hint.textContent;
   let token = '';
-  let view: 'pending' | 'approved' = 'approved';
-  try { token = localStorage.getItem(KEY) || ''; } catch {}
+  let view: 'pending' | 'approved' | 'spam' = 'approved';
+  try {
+    /* Session storage shrinks the window in which a token could be lifted by
+       an XSS on the host: closing the tab signs the admin out. */
+    token = sessionStorage.getItem(KEY) || '';
+    const legacy = localStorage.getItem(KEY);
+    if (!token && legacy) { token = legacy; sessionStorage.setItem(KEY, legacy); }
+    localStorage.removeItem(KEY);
+  } catch {}
 
   async function api(method: string, body?: object) {
     const res = await fetch(`/api/admin/comments${method === 'GET' ? `?status=${view}` : ''}`, {
@@ -66,25 +88,30 @@ import Layout from '../layouts/Layout.astro';
   function render(comments: any[]) {
     items.replaceChildren();
     msg.textContent = comments.length ? '' : view === 'pending' ? 'Nothing waiting. All caught up.' : 'No published comments yet.';
-    if (view === 'pending') $<HTMLElement>('[data-n="pending"]').textContent = comments.length ? `(${comments.length})` : '';
+    const n = document.querySelector<HTMLElement>(`[data-n="${view}"]`);
+    if (n) n.textContent = String(comments.length);
     for (const c of comments) {
-      const li = el('li', 'item' + (c.is_author ? ' mine' : ''));
+      const li = el('li', 'item ' + view + (c.is_author ? ' mine' : ''));
       const head = el('p', 'meta');
-      head.append(el('strong', '', c.name));
-      if (c.email) head.append(el('span', '', c.email));
-      head.append(el('span', '', new Date(c.created_at).toLocaleString()));
-      const a = el('a', '', `${postPath}${c.post}/`) as HTMLAnchorElement;
-      a.href = `${postPath}${c.post}/#comment-${c.id}`; a.target = '_blank'; head.append(a);
+      head.append(el('strong', 'who', c.name));
+      if (c.email) head.append(el('span', 'email', c.email));
+      head.append(el('span', 'when', new Date(c.created_at).toLocaleString()));
+      let label = `/${c.post}/`;
+      try { label = `/${decodeURIComponent(c.post)}/`; } catch {}
+      const a = el('a', 'post', label) as HTMLAnchorElement;
+      a.href = c.url || `${postPath}${c.post}/#comment-${c.id}`; a.target = '_blank'; head.append(a);
+      if (view === 'pending') head.append(el('span', 'tag waiting', 'Waiting'));
+      if (view === 'spam') head.append(el('span', 'tag spam', 'Spam'));
       if (c.parent_id) head.append(el('span', 'tag', `reply to ${c.parent_name ?? 'a comment'}`));
       li.append(head, el('p', 'text', c.body));
 
       const actions = el('div', 'actions');
-      if (view === 'pending') {
+      if (view !== 'approved') {
         const ok = el('button', 'btn', 'Approve') as HTMLButtonElement;
         ok.type = 'button'; ok.onclick = () => act({ action: 'approve', id: c.id });
         actions.append(ok);
       }
-      if (!c.is_author) {
+      if (view !== 'spam' && !c.is_author) {
         const rep = el('button', 'btn ghost', view === 'pending' ? 'Approve and reply' : 'Reply') as HTMLButtonElement;
         rep.type = 'button';
         rep.onclick = () => {
@@ -97,6 +124,12 @@ import Layout from '../layouts/Layout.astro';
           box.append(ta, send); li.append(box); ta.focus();
         };
         actions.append(rep);
+      }
+      if (view !== 'spam') {
+        const spam = el('button', 'link danger', 'Spam') as HTMLButtonElement;
+        spam.type = 'button';
+        spam.onclick = () => act({ action: 'spam', id: c.id });
+        actions.append(spam);
       }
       const edit = el('button', 'link', 'Edit') as HTMLButtonElement;
       edit.type = 'button';
@@ -126,63 +159,371 @@ import Layout from '../layouts/Layout.astro';
     }
   }
 
-  async function refresh() {
+  async function refresh(): Promise<{ ok: boolean; error?: string }> {
+    msg.dataset.loading = 'true';
     msg.textContent = 'Loading…';
-    try { const out = await api('GET'); postPath = out.postPath || postPath; render(out.comments); } catch (e: any) { msg.textContent = e.message; hint.textContent = e.message; }
+    try {
+      const out = await api('GET');
+      postPath = out.postPath || postPath;
+      render(out.comments);
+      return { ok: true };
+    } catch (e: any) {
+      msg.textContent = e.message;
+      return { ok: false, error: e.message };
+    } finally {
+      delete msg.dataset.loading;
+    }
   }
   async function act(body: object) {
     try { await api('POST', body); await refresh(); } catch (e: any) { msg.textContent = e.message; }
   }
   function signOut() {
-    token = ''; try { localStorage.removeItem(KEY); } catch {}
+    token = '';
+    try { sessionStorage.removeItem(KEY); localStorage.removeItem(KEY); } catch {}
     panel.hidden = true; login.hidden = false;
+    hint.textContent = hintText;
+    requestAnimationFrame(() => $<HTMLInputElement>('#token').focus());
   }
+  let opening = false;
   async function open() {
-    login.hidden = true; panel.hidden = false; await refresh();
+    if (opening) return;
+    opening = true;
+    /* Keep the panel hidden until the API has accepted the token. Showing it
+       first lets a wrong password flash the whole moderation UI. */
+    panel.hidden = true;
+    hint.textContent = 'Checking…';
+    const result = await refresh();
+    opening = false;
+    if (!result.ok) {
+      panel.hidden = true;
+      login.hidden = false;
+      hint.textContent = result.error || hintText;
+      token = '';
+      try { sessionStorage.removeItem(KEY); localStorage.removeItem(KEY); } catch {}
+      return;
+    }
+    login.hidden = true;
+    hint.textContent = hintText;
+    panel.hidden = false;
   }
 
   login.addEventListener('submit', (e) => {
     e.preventDefault();
     token = $<HTMLInputElement>('#token').value.trim();
-    try { localStorage.setItem(KEY, token); } catch {}
+    try { sessionStorage.setItem(KEY, token); } catch {}
     open();
   });
   $('[data-logout]').addEventListener('click', signOut);
   document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.addEventListener('click', () => {
     view = b.dataset.tab as any;
-    document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t === b)));
+    document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-pressed', String(t === b)));
     refresh();
   }));
   if (token) open();
 </script>
 
 <style>
-  .admin { --line: color-mix(in srgb, currentColor 22%, transparent); --soft: color-mix(in srgb, currentColor 5%, transparent); --muted: color-mix(in srgb, currentColor 62%, transparent); --accent: #2563eb;
-    max-width: 48rem; display: flex; flex-direction: column; gap: 1.5rem; }
-  .login { display: flex; flex-direction: column; gap: 0.5rem; }
+  .admin {
+    /* Same portable contract as the public component: colours follow the
+       host's text colour unless the host supplies tokens or --c-* overrides. */
+    --c-text: currentColor;
+    --c-muted: var(--color-muted, color-mix(in srgb, currentColor 62%, transparent));
+    --c-surface: color-mix(in srgb, currentColor 4%, transparent);
+    --c-inset: color-mix(in srgb, currentColor 3%, transparent);
+    --c-bubble: color-mix(in srgb, currentColor 5%, transparent);
+    --c-bubble-quiet: color-mix(in srgb, currentColor 3%, transparent);
+    --c-border: var(--rule, color-mix(in srgb, currentColor 16%, transparent));
+    --c-border-strong: var(--rule-strong, color-mix(in srgb, currentColor 28%, transparent));
+    --c-accent: var(--color-accent, light-dark(#3b5bdb, #9db2ff));
+    --c-accent-ink: var(--c-accent-text, var(--color-bg, light-dark(#ffffff, #0b1020)));
+    --c-accent-wash: color-mix(in srgb, var(--c-accent) 12%, transparent);
+    --c-danger: light-dark(#c92a2a, #ff7b72);
+    --c-radius: 14px;
+    --c-radius-sm: 10px;
+    --c-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+    --c-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 18px 40px -28px rgba(0, 0, 0, 0.28);
+
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    color: var(--c-text);
+  }
+
+  .eyebrow {
+    margin: 0 0 0.2rem;
+    font-size: 0.68rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--c-muted);
+  }
+
+  .admin h1 {
+    margin: 0;
+    font-size: 1.65rem;
+    letter-spacing: -0.02em;
+  }
+
+  /* ── Login ────────────────────────────────────────────────────── */
+  .login {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 1.25rem;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--c-radius);
+    box-shadow: var(--c-shadow);
+  }
+
+  .login h2 { margin: 0 0 0.25rem; font-size: 0.95rem; }
+  .login label { font-weight: 600; font-size: 0.82rem; }
+  .login-row { display: flex; gap: 0.6rem; }
+
+  .login input, .reply textarea {
+    flex: 1;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 0 0.8rem;
+    border: 1px solid var(--c-border);
+    border-radius: var(--c-radius-sm);
+    background: var(--c-inset);
+    color: inherit;
+    font: inherit;
+    font-size: 0.92rem;
+  }
+
+  .login input:focus-visible, .reply textarea:focus-visible,
+  .tab:focus-visible, .btn:focus-visible, .link:focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+
+  .hint, .msg { color: var(--c-muted); margin: 0; font-size: 0.82rem; }
+  .msg:not(:empty) { animation: admin-msg 0.22s var(--c-ease); }
+  .msg[data-loading] { animation: admin-pulse 1.4s ease-in-out infinite; }
+
+  @keyframes admin-pulse {
+    50% { opacity: 0.5; }
+  }
+
+  @keyframes admin-msg {
+    from { opacity: 0; transform: translateY(-2px); }
+  }
+
+  /* ── Panel ────────────────────────────────────────────────────── */
   .panel { display: flex; flex-direction: column; gap: 1rem; }
   .login[hidden], .panel[hidden] { display: none; }
-  .login label { font-weight: 600; }
-  .login-row { display: flex; gap: 0.75rem; }
-  .login input { flex: 1; min-height: 44px; padding: 0 1rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
-  .hint, .msg { color: var(--muted); margin: 0; font-size: 0.875rem; }
-  .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-  .tabs { display: flex; gap: 0.5rem; }
-  .tab { min-height: 44px; padding: 0 1.25rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
-  .tab[aria-selected='true'] { background: CanvasText; color: Canvas; }
-  .link { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.875rem; min-height: 44px; padding: 0 0.5rem; }
-  .btn, .admin :global(.btn) { min-height: 44px; padding: 0 1.25rem; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
-  .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1rem; }
-  .items :global(.item) { padding: 1.25rem; border-radius: 12px; border: 1px solid var(--line); display: flex; flex-direction: column; gap: 0.75rem; }
-  .items :global(.item.mine) { background: var(--soft); }
-  .items :global(.meta) { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0; font-size: 0.8125rem; color: var(--muted); }
-  .items :global(.meta strong) { color: CanvasText; font-size: 0.9375rem; }
-  .items :global(.tag) { padding: 0 0.5rem; border-radius: 999px; background: var(--soft); }
-  .items :global(.text) { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
-  .items :global(.actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
-  .items :global(.ghost) { background: transparent; border-color: var(--line); color: inherit; }
-  .items :global(.link) { background: none; border: 0; padding: 0 0.5rem; min-height: 44px; text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.875rem; color: inherit; }
-  .items :global(.danger) { color: #dc2626; }
-  .items :global(.reply) { display: flex; flex-direction: column; gap: 0.75rem; align-items: flex-start; }
-  .items :global(.reply textarea) { width: 100%; box-sizing: border-box; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+
+  .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+
+  /* One segmented plate, so the two views read as a control, not two buttons. */
+  .tabs {
+    display: flex;
+    gap: 0.15rem;
+    padding: 0.2rem;
+    background: var(--c-inset);
+    border: 1px solid var(--c-border);
+    border-radius: 999px;
+  }
+
+  .tab {
+    min-height: 40px;
+    padding: 0 1rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--c-muted);
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .tab:hover { color: var(--c-text); }
+  .tab[aria-pressed='true'] {
+    background: var(--c-accent);
+    border-color: var(--c-accent);
+    color: var(--c-accent-ink);
+  }
+  .tab[aria-pressed='true']:hover { color: var(--c-accent-ink); }
+  .tab span { opacity: 0.65; margin-left: 0.25rem; }
+
+  .link {
+    background: none;
+    border: 0;
+    color: var(--c-muted);
+    text-decoration: none;
+    cursor: pointer;
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    min-height: 44px;
+    padding: 0 0.4rem;
+    transition: color 160ms ease;
+  }
+
+  .link:hover { color: var(--c-accent); }
+
+  .btn {
+    min-height: 44px;
+    padding: 0 1rem;
+    border-radius: 999px;
+    border: 1px solid var(--c-accent);
+    background: var(--c-accent);
+    color: var(--c-accent-ink);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: filter 160ms ease, color 160ms ease, border-color 160ms ease;
+  }
+
+  .btn:hover { filter: brightness(1.08); }
+  .btn:active, .tab:active, .link:active { transform: translateY(1px); }
+
+  /* ── Rows ─────────────────────────────────────────────────────── */
+  .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+
+  .items :global(.item) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.9rem 1rem;
+    background: var(--c-bubble-quiet);
+    border: 1px solid var(--c-border);
+    border-left: 2px solid transparent;
+    border-radius: 12px;
+    animation: admin-in 0.28s var(--c-ease) both;
+  }
+
+  .items :global(.item.pending) {
+    border-left-color: var(--c-accent);
+    background: color-mix(in srgb, var(--c-accent) 4%, transparent);
+  }
+
+  .items :global(.item.mine) { background: var(--c-bubble); }
+  .items :global(.item.spam) { border-left-color: var(--c-danger); background: color-mix(in srgb, var(--c-danger) 5%, transparent); }
+
+  @keyframes admin-in {
+    from { opacity: 0; transform: translateY(4px); }
+  }
+
+  .items :global(.meta) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.75rem;
+    margin: 0;
+    font-size: 0.68rem;
+    color: var(--c-muted);
+  }
+
+  .items :global(.who) {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--c-text);
+  }
+
+  .items :global(.email) { color: var(--c-muted); }
+  .items :global(.when) { letter-spacing: 0.02em; }
+
+  .items :global(.post) {
+    color: var(--c-muted);
+    text-decoration: none;
+    border-bottom: 1px solid var(--c-border);
+    transition: color 160ms ease, border-color 160ms ease;
+  }
+
+  .items :global(.post:hover) { color: var(--c-accent); border-color: var(--c-accent); }
+
+  .items :global(.tag) {
+    padding: 0 0.45rem;
+    border: 1px solid var(--c-border);
+    border-radius: 4px;
+    font-size: 0.62rem;
+    letter-spacing: 0.04em;
+    color: var(--c-muted);
+  }
+
+  .items :global(.tag.waiting) {
+    color: var(--c-accent);
+    border-color: color-mix(in srgb, var(--c-accent) 55%, transparent);
+  }
+
+  .items :global(.tag.spam) {
+    color: var(--c-danger);
+    border-color: color-mix(in srgb, var(--c-danger) 55%, transparent);
+  }
+
+  .items :global(.text) {
+    margin: 0;
+    font-size: 0.94rem;
+    line-height: 1.65;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+
+  .items :global(.actions) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    margin-top: 0.15rem;
+  }
+
+  /* Rows are built in JS, so their controls need :global to receive the
+     component's scoped styles. */
+  .items :global(.btn) {
+    min-height: 40px;
+    padding: 0 0.9rem;
+    border-radius: 999px;
+    border: 1px solid var(--c-accent);
+    background: var(--c-accent);
+    color: var(--c-accent-ink);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+
+  .items :global(.btn:hover) { filter: brightness(1.08); }
+
+  .items :global(.ghost) { background: transparent; border-color: var(--c-border); color: var(--c-text); }
+  .items :global(.ghost:hover) { border-color: var(--c-accent); color: var(--c-accent); filter: none; }
+
+  .items :global(.link) {
+    background: none;
+    border: 0;
+    min-height: 40px;
+    padding: 0 0.3rem;
+    color: var(--c-muted);
+    font-size: 0.64rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .items :global(.link:hover) { color: var(--c-accent); }
+  .items :global(.danger) { color: var(--c-danger); }
+  .items :global(.danger:hover) { color: #ff9b9b; }
+
+  .items :global(.reply) { display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; }
+  .items :global(.reply textarea) { width: 100%; min-height: 88px; padding: 0.6rem 0.8rem; line-height: 1.55; resize: vertical; }
+  .items :global(.reply .actions) { margin-top: 0; }
+
+  @media (max-width: 34em) {
+    .bar { align-items: flex-start; }
+    .login-row { flex-direction: column; }
+    .items :global(.item) { padding-left: 0.8rem; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tab, .btn, .link, .items :global(.post) { transition: none; }
+    .items :global(.item), .msg:not(:empty), .msg[data-loading] { animation: none; }
+  }
 </style>

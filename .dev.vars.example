@@ -1,17 +1,24 @@
 # Copy to .dev.vars for local testing. In production, set these in
 # Cloudflare → your Pages project → Settings → Variables and Secrets.
 
-# Required for /comments-admin/. At least 16 characters.
+# Required for /comments-admin/. Use 32+ random characters:
+#   openssl rand -hex 32
 ADMIN_TOKEN=change-me-to-a-long-random-password
 
-# Optional: hold new comments for approval instead of publishing them at once.
-# MODERATE=true
+# Optional moderation mode:
+#   true  hold every comment for approval
+#   auto  publish normal comments, hold spam-like ones, send the worst to Spam
+#   unset publishes everything
+# MODERATE=auto
 
 # Optional: the name shown on your replies from the admin page. Default Author
 # AUTHOR_NAME=Your Name
 
 # Optional: where your posts live, used for links in emails. Default /blog/
 # POST_PATH=/blog/
+
+# Optional: secret salt for the rate-limit IP hash. Any long random string.
+# IP_SALT=
 
 # Optional email (via Resend, https://resend.com). All three off by default.
 # RESEND_API_KEY=re_...

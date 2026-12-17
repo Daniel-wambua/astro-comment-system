@@ -5,10 +5,30 @@
    POST /api/admin/comments  { action: 'approve' | 'delete', id }
                              { action: 'edit',  id, body }   → change a comment's text
                              { action: 'reply', id, body }   → reply as the author, published at once */
-import { json, LIMITS, type Ctx, type Env } from '../../../server/shared';
+import { json, readJson, sameOrigin, postUrl, LIMITS, type Ctx, type Env } from '../../../server/shared';
 import { sendApproved, sendReplyAlerts } from '../../../server/mail';
 
 const AUTHOR = (env: Env) => env.AUTHOR_NAME?.trim() || 'Author';
+
+/* A failed-password budget per client. Cloudflare isolates are short-lived, so
+   this is a speed bump; put a durable WAF rate limit on /api/admin/* too. */
+const AUTH_MAX = 10;
+const AUTH_WINDOW_MS = 10 * 60_000;
+const failures = new Map<string, { count: number; reset: number }>();
+
+function authBlocked(ip: string) {
+  const hit = failures.get(ip);
+  if (!hit) return false;
+  if (hit.reset <= Date.now()) { failures.delete(ip); return false; }
+  return hit.count >= AUTH_MAX;
+}
+
+function noteFailure(ip: string) {
+  const now = Date.now();
+  const hit = failures.get(ip);
+  if (!hit || hit.reset <= now) failures.set(ip, { count: 1, reset: now + AUTH_WINDOW_MS });
+  else hit.count += 1;
+}
 
 function authorised(request: Request, env: Env) {
   const token = env.ADMIN_TOKEN ?? '';
@@ -27,30 +47,62 @@ function setupProblem(env: Env) {
   return null;
 }
 
-export async function onRequestGet({ request, env }: Ctx) {
+function deny(env: Env) {
+  /* Authentication runs before any configuration detail is exposed. The
+     specifics go to the log for the operator; callers get a generic message. */
   const problem = setupProblem(env);
-  if (problem) return json({ error: problem }, 503);
-  if (!authorised(request, env)) return json({ error: 'Wrong password.' }, 401);
-  const status = new URL(request.url).searchParams.get('status') === 'approved' ? 'approved' : 'pending';
+  if (problem) console.log('comments admin setup:', problem);
+  return json({ error: 'Comments admin is not configured.' }, 503);
+}
+
+export async function onRequestGet({ request, env }: Ctx) {
+  if (!sameOrigin(request)) return json({ error: 'That request came from another site.' }, 403);
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  if (authBlocked(ip)) return json({ error: 'Too many attempts. Please try again later.' }, 429);
+  if (!authorised(request, env)) {
+    noteFailure(ip);
+    const problem = setupProblem(env);
+    if (problem) return deny(env);
+    await new Promise((r) => setTimeout(r, 400));
+    return json({ error: 'Wrong password.' }, 401);
+  }
+  failures.delete(ip);
+  if (setupProblem(env)) return deny(env);
+  const asked = new URL(request.url).searchParams.get('status');
+  const status = asked === 'approved' || asked === 'spam' ? asked : 'pending';
+  const origin = new URL(request.url).origin;
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.post, c.parent_id, c.name, c.email, c.body, c.is_author, c.status, c.created_at,
             p.name AS parent_name
        FROM comments c LEFT JOIN comments p ON p.id = c.parent_id
        WHERE c.status = ? ORDER BY c.created_at DESC, c.id DESC LIMIT 200`,
   ).bind(status).all();
+  /* Canonical per-comment URL. The site may serve posts from several path
+     prefixes, so each row carries its own link instead of one shared base. */
+  const comments = results.map((c: any) => ({ ...c, url: postUrl(env, origin, c.post, c.id) }));
   const postPath = (env.POST_PATH ?? '/blog/').replace(/^\/?/, '/').replace(/\/?$/, '/');
-  return json({ comments: results, postPath });
+  return json({ comments, postPath });
 }
 
 export async function onRequestPost({ request, env, waitUntil }: Ctx) {
-  const problem = setupProblem(env);
-  if (problem) return json({ error: problem }, 503);
-  if (!authorised(request, env)) return json({ error: 'Wrong password.' }, 401);
+  if (!sameOrigin(request)) return json({ error: 'That request came from another site.' }, 403);
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  if (authBlocked(ip)) return json({ error: 'Too many attempts. Please try again later.' }, 429);
+  if (!authorised(request, env)) {
+    noteFailure(ip);
+    const problem = setupProblem(env);
+    if (problem) return deny(env);
+    await new Promise((r) => setTimeout(r, 400));
+    return json({ error: 'Wrong password.' }, 401);
+  }
+  failures.delete(ip);
+  if (setupProblem(env)) return deny(env);
   const origin = new URL(request.url).origin;
   const later = (p: Promise<unknown>) => waitUntil(p.catch((e) => console.log('email failed', e)));
 
-  let data: Record<string, unknown>;
-  try { data = await request.json(); } catch { return json({ error: 'Bad request.' }, 400); }
+  const parsed = await readJson(request);
+  if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+  const data = parsed.data;
   const id = Number(data.id);
   if (!Number.isInteger(id) || id < 1) return json({ error: 'Bad comment id.' }, 400);
   const text = String(data.body ?? '').trim();
@@ -63,6 +115,14 @@ export async function onRequestPost({ request, env, waitUntil }: Ctx) {
       later(sendApproved(env, origin, id));
       if (before.parent_id) later(sendReplyAlerts(env, origin, id));
     }
+    return json({ ok: true });
+  }
+  if (data.action === 'spam') {
+    // A spam parent takes its replies with it, so nothing is left dangling.
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE comments SET status = 'spam' WHERE parent_id = ?`).bind(id),
+      env.DB.prepare(`UPDATE comments SET status = 'spam' WHERE id = ?`).bind(id),
+    ]);
     return json({ ok: true });
   }
   if (data.action === 'delete') {

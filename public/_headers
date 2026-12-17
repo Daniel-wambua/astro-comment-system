@@ -1,0 +1,17 @@
+# Security headers for the admin page and the API.
+# Cloudflare Pages applies these from the build output; other hosts can adapt
+# the same values in their own server config.
+
+/comments-admin/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
+
+/api/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

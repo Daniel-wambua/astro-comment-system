@@ -3,7 +3,7 @@
      - OWNER_EMAIL (if set) gets a heads-up for every new comment, with the commenter as Reply-To
      - readers who tick "Email me when someone replies" get reply alerts, with one-click unsubscribe
    A failed email never blocks or loses a comment. */
-import { postUrl, type Env } from './shared';
+import { cleanSubject, LIMITS, postUrl, type Env } from './shared';
 
 export const mailOn = (env: Env) => !!(env.RESEND_API_KEY && env.MAIL_FROM);
 
@@ -50,9 +50,29 @@ export async function mailOwner(env: Env, origin: string, c: { id: number; post:
   if (!mailOn(env) || !env.OWNER_EMAIL) return;
   await send(env, {
     to: env.OWNER_EMAIL,
-    subject: `New ${c.reply ? 'reply' : 'comment'} on ${c.post} from ${c.name}`,
+    subject: cleanSubject(`New ${c.reply ? 'reply' : 'comment'} on ${c.post} from ${c.name}`),
     text: `${c.body}\n\n—\n${c.name}${c.email ? ` <${c.email}>` : ''}\n${postUrl(env, origin, c.post, c.id)}\nManage: ${origin}/comments-admin/`,
     ...(c.email ? { replyTo: c.email } : {}),
+  });
+}
+
+/** Double opt-in: reply alerts stay off until the reader confirms this link. */
+export async function mailConfirm(env: Env, origin: string, email: string, token: string) {
+  if (!mailOn(env)) return;
+  const link = `${origin}/api/comments/confirm?t=${token}`;
+  const host = esc(new URL(origin).host);
+  await send(env, {
+    to: email,
+    subject: cleanSubject(`Confirm reply alerts on ${host}`),
+    text: `Confirm reply alerts for ${host}:\n\n${link}\n\nIf this wasn't you, ignore this email. No alerts will be sent.`,
+    html: `<!doctype html><html><body style="margin:0;background:#f5f5f4;font-family:system-ui,Segoe UI,Arial,sans-serif;color:#111">
+      <div style="max-width:560px;margin:0 auto;padding:32px 24px">
+        <div style="background:#fff;border-radius:12px;padding:28px">
+          <h1 style="margin:0 0 16px;font-size:20px;line-height:1.3">Confirm reply alerts</h1>
+          <p style="margin:16px 0;line-height:1.6">One click turns on reply alerts for comments you write on ${host}. If this wasn't you, ignore this email. No alerts will be sent.</p>
+          <p style="margin:24px 0 0"><a href="${link}" style="display:inline-block;background:#111;color:#fff;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:999px">Turn on reply alerts</a></p>
+        </div>
+      </div></body></html>`,
   });
 }
 
@@ -88,13 +108,19 @@ export async function sendReplyAlerts(env: Env, origin: string, replyId: number)
   const replier = String(r.email ?? '').toLowerCase();
   const link = postUrl(env, origin, r.post, r.id);
   const who = r.is_author ? `${r.name} (the author)` : r.name;
+  let sent = 0;
   for (const p of results) {
+    if (sent >= LIMITS.alertsPerReply) {
+      console.log('reply alerts capped at', LIMITS.alertsPerReply, 'for post', r.post);
+      break;
+    }
     const to = String(p.email).toLowerCase();
     if (seen.has(to) || (replier && to === replier)) continue;
     seen.add(to);
+    sent += 1;
     const unsub = `${origin}/api/comments/unsubscribe?t=${p.unsub_token}`;
     await send(env, {
-      to: p.email, subject: `${r.name} replied to the conversation`, unsub,
+      to: p.email, subject: cleanSubject(`${r.name} replied to the conversation`), unsub,
       html: layout(origin, `${esc(who)} replied`, r.body, link, 'Read and reply', unsub),
       text: `${who} replied:\n\n${excerpt(r.body)}\n\n${link}\n\nStop these emails: ${unsub}`,
     });
